@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="headerGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="loopCard" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1160" height="660" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1158" height="658" rx="14" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Title Banner -->
+  <text x="40" y="46" font-size="23" font-weight="700" fill="url(#headerGrad)">Looped Qwen3.8-Flash-Next (125B MoE) on ReVolta — Native TP4 + DCP2 + MTP</text>
+  <text x="40" y="70" font-size="13" fill="#94a3b8">Zero-Fork vLLM Plugin · 4× NVIDIA V100-SXM2 32GB (NVLink 2.0) · AWQ-g32 Shared Experts (+0 GiB) · 756K KV Cache Tokens</text>
+
+  <!-- Badges Row -->
+  <g transform="translate(40, 84)">
+    <rect x="0" y="0" width="112" height="22" rx="11" fill="#0c4a6e" stroke="#38bdf8" stroke-width="1"/>
+    <text x="56" y="15" text-anchor="middle" font-size="11" font-weight="600" fill="#e0f2fe">TP4 + DCP2</text>
+
+    <rect x="122" y="0" width="132" height="22" rx="11" fill="#064e3b" stroke="#34d399" stroke-width="1"/>
+    <text x="188" y="15" text-anchor="middle" font-size="11" font-weight="600" fill="#d1fae5">21.92 GiB / GPU</text>
+
+    <rect x="264" y="0" width="142" height="22" rx="11" fill="#451a03" stroke="#fbbf24" stroke-width="1"/>
+    <text x="335" y="15" text-anchor="middle" font-size="11" font-weight="600" fill="#fef3c7">MTP 55.9% Accept</text>
+
+    <rect x="416" y="0" width="150" height="22" rx="11" fill="#2e1065" stroke="#a78bfa" stroke-width="1"/>
+    <text x="491" y="15" text-anchor="middle" font-size="11" font-weight="600" fill="#ede9fe">90–105 tok/s @ T=2</text>
+  </g>
+
+  <!-- Main Pipeline Container -->
+  <rect x="30" y="124" width="1100" height="310" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <text x="48" y="148" font-size="12" font-weight="700" fill="#64748b" letter-spacing="1">RECURRENT-DEPTH FORWARD PIPELINE (4-STREAM HYPER-CONNECTIONS · 4×2560 = 10240)</text>
+
+  <!-- Stage 1: Prelude -->
+  <g transform="translate(50, 170)">
+    <rect width="165" height="145" rx="10" fill="url(#loopCard)" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="82" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="#38bdf8">1. Prelude</text>
+    <text x="82" y="46" text-anchor="middle" font-size="12" fill="#e2e8f0">Layers 0 .. 15</text>
+    <line x1="16" y1="58" x2="149" y2="58" stroke="#334155" stroke-width="1"/>
+    <text x="82" y="78" text-anchor="middle" font-size="11" fill="#94a3b8">• Embed + 4× HC Tile</text>
+    <text x="82" y="96" text-anchor="middle" font-size="11" fill="#94a3b8">• PLE (Pinned RAM)</text>
+    <text x="82" y="114" text-anchor="middle" font-size="11" fill="#94a3b8">• Deferred SM70 HC</text>
+    <text x="82" y="132" text-anchor="middle" font-size="11" font-weight="600" fill="#7dd3fc">Output: anchor</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="215" y1="242" x2="252" y2="242" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- Stage 2: Core Pass 0 -->
+  <g transform="translate(256, 170)">
+    <rect width="175" height="145" rx="10" fill="url(#loopCard)" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="87" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="#38bdf8">2. Core Pass 0</text>
+    <text x="87" y="46" text-anchor="middle" font-size="12" fill="#e2e8f0">Layers 16 .. 31</text>
+    <line x1="16" y1="58" x2="159" y2="58" stroke="#334155" stroke-width="1"/>
+    <text x="87" y="78" text-anchor="middle" font-size="11" fill="#94a3b8">• 12 GDN + 4 QSA</text>
+    <text x="87" y="96" text-anchor="middle" font-size="11" fill="#94a3b8">• 512 AWQ Experts</text>
+    <text x="87" y="114" text-anchor="middle" font-size="11" fill="#94a3b8">• Cache IDs: 16..31</text>
+    <text x="87" y="132" text-anchor="middle" font-size="11" font-weight="600" fill="#7dd3fc">Output: m₀</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="431" y1="242" x2="468" y2="242" stroke="#34d399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Stage 3: Recurrent Loop Passes 1..T-1 (Highlighted) -->
+  <g transform="translate(472, 160)">
+    <rect width="278" height="252" rx="12" fill="#052e2b" stroke="#34d399" stroke-width="2"/>
+    <text x="139" y="25" text-anchor="middle" font-size="14" font-weight="700" fill="#34d399">3. Recurrent Core (Pass p = 1..T-1)</text>
+    <text x="139" y="43" text-anchor="middle" font-size="11.5" fill="#a7f3d0">268 MB Overlay · Zero Expert Duplication</text>
+
+    <!-- Sub-box Workspace Entry -->
+    <rect x="14" y="54" width="250" height="36" rx="7" fill="#0f172a" stroke="#10b981" stroke-width="1"/>
+    <text x="139" y="70" text-anchor="middle" font-size="11.5" font-weight="600" fill="#6ee7b7">HCWorkspaceEntry(anchor, m_prev)</text>
+    <text x="139" y="84" text-anchor="middle" font-size="10" fill="#94a3b8">Replicated on all 4 TP ranks · 0 extra comms</text>
+
+    <!-- Sub-box Core Loop Body -->
+    <rect x="14" y="98" width="250" height="96" rx="7" fill="#0f172a" stroke="#10b981" stroke-width="1"/>
+    <text x="139" y="115" text-anchor="middle" font-size="11.5" font-weight="600" fill="#e2e8f0">16× (CrossPassMixer + Core Layer)</text>
+    <text x="24" y="133" font-size="10.5" fill="#cbd5e1">• Shared AWQ 512 Experts (by ref, +0 GiB)</text>
+    <text x="24" y="150" font-size="10.5" fill="#cbd5e1">• Sharded TP4 SlicedLoRALinear (210 hooks)</text>
+    <text x="24" y="167" font-size="10.5" fill="#cbd5e1">• Distinct MoERunner (gate + shared_expert)</text>
+    <text x="24" y="184" font-size="10.5" fill="#6ee7b7">• Isolated Virtual Cache IDs: 48..63</text>
+
+    <!-- Sub-box LoopCD -->
+    <rect x="14" y="202" width="250" height="36" rx="7" fill="#0f172a" stroke="#34d399" stroke-width="1" stroke-dasharray="4 2"/>
+    <text x="139" y="218" text-anchor="middle" font-size="11.5" font-weight="600" fill="#a7f3d0">LoopCD-Hidden (Optional @ T≥3)</text>
+    <text x="139" y="232" text-anchor="middle" font-size="10" fill="#94a3b8">Ratio-preserving RMS-matched extrapolation</text>
+  </g>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="750" y1="242" x2="787" y2="242" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrowPurple)"/>
+
+  <!-- Stage 4: Coda -->
+  <g transform="translate(791, 170)">
+    <rect width="155" height="145" rx="10" fill="url(#loopCard)" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="77" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="#a78bfa">4. Coda</text>
+    <text x="77" y="46" text-anchor="middle" font-size="12" fill="#e2e8f0">Layers 32 .. 47</text>
+    <line x1="14" y1="58" x2="141" y2="58" stroke="#334155" stroke-width="1"/>
+    <text x="77" y="78" text-anchor="middle" font-size="11" fill="#94a3b8">• Coda LoRAs</text>
+    <text x="77" y="96" text-anchor="middle" font-size="11" fill="#94a3b8">  on L32..L39</text>
+    <text x="77" y="114" text-anchor="middle" font-size="11" fill="#94a3b8">• Final HC Mixer</text>
+    <text x="77" y="132" text-anchor="middle" font-size="11" font-weight="600" fill="#ddd6fe">LM Head → Logits</text>
+  </g>
+
+  <!-- Arrow 4 -> MTP -->
+  <line x1="946" y1="242" x2="980" y2="242" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrowAmber)"/>
+
+  <!-- Stage 5: MTP -->
+  <g transform="translate(984, 170)">
+    <rect width="128" height="145" rx="10" fill="url(#loopCard)" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="64" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="#fbbf24">5. MTP-5</text>
+    <text x="64" y="46" text-anchor="middle" font-size="11" fill="#fde68a">Speculative Draft</text>
+    <line x1="12" y1="58" x2="116" y2="58" stroke="#334155" stroke-width="1"/>
+    <text x="64" y="78" text-anchor="middle" font-size="10.5" fill="#cbd5e1">_mtp_hidden_buf</text>
+    <text x="64" y="95" text-anchor="middle" font-size="10.5" fill="#94a3b8">multi_hidden</text>
+    <text x="64" y="112" text-anchor="middle" font-size="10.5" fill="#94a3b8">[T, 4×2560]</text>
+    <text x="64" y="132" text-anchor="middle" font-size="11" font-weight="700" fill="#fbbf24">55.9% Accept</text>
+  </g>
+
+  <!-- Anchor skip arrow from Prelude to WorkspaceEntry -->
+  <path d="M 132 315 L 132 360 L 456 360 L 456 232 L 468 232" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arrowCyan)"/>
+  <text x="290" y="352" text-anchor="middle" font-size="10.5" fill="#7dd3fc">anchor skip connection (HC residual stream)</text>
+
+  <!-- Bottom Hardware & Sharding Strip -->
+  <rect x="30" y="452" width="1100" height="182" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <text x="48" y="476" font-size="12" font-weight="700" fill="#64748b" letter-spacing="1">TP4 + DCP2 SHARDING ACROSS 4× NVIDIA V100-SXM2 32GB (NVLINK 2.0 MESH · 3.6 TB/s AGGREGATE)</text>
+
+  <!-- 4 GPU Cards -->
+  <g transform="translate(50, 492)">
+    <rect x="0" y="0" width="245" height="124" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="14" y="22" font-size="12.5" font-weight="700" fill="#38bdf8">GPU 0 · TP0 / DCP0</text>
+    <text x="14" y="42" font-size="11" fill="#cbd5e1">• GDN: q₀(512) k₀(512) v₀(1536) z₀(1536)</text>
+    <text x="14" y="59" font-size="11" fill="#cbd5e1">• QSA: q₀(3072) k₀(256) v₀(256)</text>
+    <text x="14" y="76" font-size="11" fill="#cbd5e1">• RowLoRA: o/out/down [0:1536, r=16]</text>
+    <text x="14" y="93" font-size="11" fill="#6ee7b7">• AWQ Experts shared · 21.92 GiB</text>
+    <text x="14" y="110" font-size="10.5" fill="#94a3b8">• NVLink HC partial reduce (0 extra AR)</text>
+
+    <rect x="268" y="0" width="245" height="124" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="282" y="22" font-size="12.5" font-weight="700" fill="#38bdf8">GPU 1 · TP1 / DCP1</text>
+    <text x="282" y="42" font-size="11" fill="#cbd5e1">• GDN: q₁(512) k₁(512) v₁(1536) z₁(1536)</text>
+    <text x="282" y="59" font-size="11" fill="#cbd5e1">• QSA: q₁(3072) k₀(256) v₀(256) (rep)</text>
+    <text x="282" y="76" font-size="11" fill="#cbd5e1">• RowLoRA: o/out/down [1536:3072]</text>
+    <text x="282" y="93" font-size="11" fill="#6ee7b7">• AWQ Experts shared · 21.92 GiB</text>
+    <text x="282" y="110" font-size="10.5" fill="#94a3b8">• NVLink HC partial reduce (0 extra AR)</text>
+
+    <rect x="536" y="0" width="245" height="124" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="550" y="22" font-size="12.5" font-weight="700" fill="#38bdf8">GPU 2 · TP2 / DCP0</text>
+    <text x="550" y="42" font-size="11" fill="#cbd5e1">• GDN: q₂(512) k₂(512) v₂(1536) z₂(1536)</text>
+    <text x="550" y="59" font-size="11" fill="#cbd5e1">• QSA: q₂(3072) k₁(256) v₁(256)</text>
+    <text x="550" y="76" font-size="11" fill="#cbd5e1">• RowLoRA: o/out/down [3072:4608]</text>
+    <text x="550" y="93" font-size="11" fill="#6ee7b7">• AWQ Experts shared · 21.92 GiB</text>
+    <text x="550" y="110" font-size="10.5" fill="#94a3b8">• NVLink HC partial reduce (0 extra AR)</text>
+
+    <rect x="804" y="0" width="256" height="124" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="818" y="22" font-size="12.5" font-weight="700" fill="#38bdf8">GPU 3 · TP3 / DCP1</text>
+    <text x="818" y="42" font-size="11" fill="#cbd5e1">• GDN: q₃(512) k₃(512) v₃(1536) z₃(1536)</text>
+    <text x="818" y="59" font-size="11" fill="#cbd5e1">• QSA: q₃(3072) k₁(256) v₁(256) (rep)</text>
+    <text x="818" y="76" font-size="11" fill="#cbd5e1">• RowLoRA: o/out/down [4608:6144]</text>
+    <text x="818" y="93" font-size="11" fill="#6ee7b7">• AWQ Experts shared · 21.92 GiB</text>
+    <text x="818" y="110" font-size="10.5" fill="#94a3b8">• NVLink HC partial reduce (0 extra AR)</text>
+  </g>
+</svg>

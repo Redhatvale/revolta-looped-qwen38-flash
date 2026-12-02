@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-looped-qwen38"
+version = "0.4.0"
+description = "Zero-fork ReVolta / vLLM plugin for Looped Qwen3.8-Flash-Next (125B MoE) with native TP4, DCP2, AWQ-g32, MTP speculative decoding, and SM70 V100 CUDA Graph support."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+keywords = ["revolta", "vllm", "qwen", "recurrent-depth", "looped-transformer", "sm70", "v100", "tensor-parallel", "awq", "mtp"]
+dependencies = [
+    "safetensors>=0.4.0",
+    "huggingface_hub>=0.20.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Redhatvale/revolta-looped-qwen38"
+Repository = "https://github.com/Redhatvale/revolta-looped-qwen38"
+"ReVolta Engine" = "https://github.com/Leonccaa/ReVolta"
+"Upstream Strata" = "https://github.com/alesha-pro/Strata/tree/feat/looped-qwen4exp"
+"Adapter Weights" = "https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next"
+
+[project.entry-points."vllm.general_plugins"]
+looped_qwen38 = "vllm_looped_qwen38:register"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vllm_looped_qwen38*"]
