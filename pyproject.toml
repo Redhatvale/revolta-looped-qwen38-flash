@@ -16,8 +16,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Redhatvale/revolta-looped-qwen38"
-Repository = "https://github.com/Redhatvale/revolta-looped-qwen38"
+Homepage = "https://github.com/Redhatvale/revolta-looped-qwen38-flash"
+Repository = "https://github.com/Redhatvale/revolta-looped-qwen38-flash"
 "ReVolta Engine" = "https://github.com/Leonccaa/ReVolta"
 "Upstream Strata" = "https://github.com/alesha-pro/Strata/tree/feat/looped-qwen4exp"
 "Adapter Weights" = "https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next"

@@ -1,4 +1,4 @@
-# `revolta-looped-qwen38` — Native TP4 Recurrent-Depth Plugin for Qwen3.8-Flash on ReVolta
+# `revolta-looped-qwen38-flash` — Native TP4 Recurrent-Depth Plugin for Qwen3.8-Flash on ReVolta
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 [![Engine: ReVolta](https://img.shields.io/badge/Engine-ReVolta%20SM70-blue.svg)](https://github.com/Leonccaa/ReVolta)
@@ -71,8 +71,8 @@ Measured live on **4× NVIDIA Tesla V100-SXM2-32GB (NVLink 2.0 mesh)** running *
 ### 1. Install the Plugin into Your ReVolta Environment
 
 ```bash
-git clone https://github.com/Redhatvale/revolta-looped-qwen38.git
-cd revolta-looped-qwen38
+git clone https://github.com/Redhatvale/revolta-looped-qwen38-flash.git
+cd revolta-looped-qwen38-flash
 /path/to/revolta/venv/bin/pip install --no-deps -e .
 ```
 
@@ -137,7 +137,7 @@ python3 scripts/bench_ab.py looped_t2 bench_t2.json
 ## Repository Structure
 
 ```text
-revolta-looped-qwen38/
+revolta-looped-qwen38-flash/
 ├── assets/
 │   └── architecture.svg             # Full TP4 + DCP2 + MTP + Recurrent-Depth diagram
 ├── scripts/
