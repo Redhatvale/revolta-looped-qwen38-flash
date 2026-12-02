@@ -60,6 +60,20 @@ PROMPTS = [
             }
         ],
     },
+    {
+        "id": "en_code_async",
+        "max_tokens": 1024,
+        "messages": [
+            {
+                "role": "user",
+                "content": (
+                    "Write a clean, production-grade Python asyncio token-bucket rate limiter "
+                    "class `AsyncRateLimiter(rate: float, capacity: int)` with async context "
+                    "manager support, monotonic clock, zero busy-waiting, and 3 unit tests."
+                ),
+            }
+        ],
+    },
 ]
 
 

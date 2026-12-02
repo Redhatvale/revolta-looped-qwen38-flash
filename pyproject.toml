@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-looped-qwen38"
-version = "0.4.0"
+version = "0.5.0"
 description = "Zero-fork ReVolta / vLLM plugin for Looped Qwen3.8-Flash-Next (125B MoE) with native TP4, DCP2, AWQ-g32, MTP speculative decoding, and SM70 V100 CUDA Graph support."
 readme = "README.md"
 license = {text = "MIT"}

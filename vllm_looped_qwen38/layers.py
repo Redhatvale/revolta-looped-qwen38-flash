@@ -10,6 +10,7 @@ the hot forward path has zero dynamic indexing and is 100% compatible with
 """
 from __future__ import annotations
 
+import os
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
@@ -17,6 +18,10 @@ from torch import nn
 
 
 from .loop_guards import rms_match_fp32
+
+
+def _use_fp16_mixer() -> bool:
+    return os.environ.get("VLLM_LOOPED_FP16_MIXER", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _clamp_slot(idx: int, n_slots: int, max_slot: Optional[int] = None) -> int:
@@ -100,8 +105,11 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         self.norm_a = GroupedStandardRMSNorm(hc_hidden, self.hidden_size, eps=eps)
         self.register_buffer("entry_a_t", torch.zeros(hc_hidden * 2, eff_rank, dtype=torch.float32))
         self.register_buffer("entry_b_t", torch.zeros(eff_rank, hc_hidden, dtype=torch.float32))
+        self.register_buffer("entry_a_t_low", torch.zeros(hc_hidden * 2, eff_rank, dtype=torch.float16), persistent=False)
+        self.register_buffer("entry_b_t_low", torch.zeros(eff_rank, hc_hidden, dtype=torch.float16), persistent=False)
         self.register_buffer("gs_eff", torch.zeros(hc_hidden, dtype=torch.float32))
         self.register_buffer("gm_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+        self._fp16_mixer = _use_fp16_mixer()
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -131,8 +139,10 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         return _validate_staged_shapes(self, staged)
 
     @torch.no_grad()
-    def commit_staged(self, staged: Dict[str, torch.Tensor], *, dev: torch.device) -> None:
+    def commit_staged(self, staged: Dict[str, torch.Tensor], *, dev: torch.device, low_dtype: torch.dtype = torch.float16) -> None:
         _commit_staged_buffers(self, staged, dev=dev)
+        self.entry_a_t_low = self.entry_a_t.to(device=dev, dtype=low_dtype).contiguous()
+        self.entry_b_t_low = self.entry_b_t.to(device=dev, dtype=low_dtype).contiguous()
 
     @torch.no_grad()
     def load_from_ckpt(
@@ -157,7 +167,10 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         na = self.norm_a(af)
         s_hat = ns * rms_per_stream(af, self.hc_count, eps=1e-6)
         cat = torch.cat([ns, na], dim=-1)
-        delta = (cat @ self.entry_a_t) @ self.entry_b_t
+        if self._fp16_mixer and orig_dtype in (torch.float16, torch.bfloat16) and self.entry_a_t_low.dtype == orig_dtype:
+            delta = ((cat.to(orig_dtype) @ self.entry_a_t_low) @ self.entry_b_t_low).float()
+        else:
+            delta = (cat @ self.entry_a_t) @ self.entry_b_t
         out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta
         return out.to(orig_dtype)
 
@@ -174,8 +187,11 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         self.norm = GroupedStandardRMSNorm(hc_hidden, self.hidden_size, eps=eps)
         self.register_buffer("mix_a_t", torch.zeros(hc_hidden, eff_rank, dtype=torch.float32))
         self.register_buffer("mix_b_t", torch.zeros(eff_rank, hc_hidden, dtype=torch.float32))
+        self.register_buffer("mix_a_t_low", torch.zeros(hc_hidden, eff_rank, dtype=torch.float16), persistent=False)
+        self.register_buffer("mix_b_t_low", torch.zeros(eff_rank, hc_hidden, dtype=torch.float16), persistent=False)
         self.register_buffer("g_eff", torch.zeros(hc_hidden, dtype=torch.float32))
         self.register_buffer("dk_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+        self._fp16_mixer = _use_fp16_mixer()
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -206,8 +222,10 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         return _validate_staged_shapes(self, staged)
 
     @torch.no_grad()
-    def commit_staged(self, staged: Dict[str, torch.Tensor], *, dev: torch.device) -> None:
+    def commit_staged(self, staged: Dict[str, torch.Tensor], *, dev: torch.device, low_dtype: torch.dtype = torch.float16) -> None:
         _commit_staged_buffers(self, staged, dev=dev)
+        self.mix_a_t_low = self.mix_a_t.to(device=dev, dtype=low_dtype).contiguous()
+        self.mix_b_t_low = self.mix_b_t.to(device=dev, dtype=low_dtype).contiguous()
 
     @torch.no_grad()
     def load_from_ckpt(
@@ -228,10 +246,60 @@ class HCPreFoldedCrossPassMixer(nn.Module):
     def forward(self, x: torch.Tensor, m_prev: torch.Tensor) -> torch.Tensor:
         orig_dtype = x.dtype
         u = self.norm(m_prev.float())
-        delta = (u @ self.mix_a_t) @ self.mix_b_t
+        if self._fp16_mixer and orig_dtype in (torch.float16, torch.bfloat16) and self.mix_a_t_low.dtype == orig_dtype:
+            delta = ((u.to(orig_dtype) @ self.mix_a_t_low) @ self.mix_b_t_low).float()
+        else:
+            delta = (u @ self.mix_a_t) @ self.mix_b_t
         xf = x.float()
         out = xf + self.dk_eff * xf + self.g_eff * delta
         return out.to(orig_dtype)
+
+
+class DFlashBridge(nn.Module):
+    """Low-rank RMSNorm residual bridge aligning looped hidden states to DFlash2 draft taps."""
+
+    def __init__(self, hidden_size: int, rank: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.hidden_size = int(hidden_size)
+        self.rank = int(rank)
+        self.norm = StandardRMSNorm(self.hidden_size, eps=eps)
+        self.register_buffer("proj_a_t", torch.zeros(self.hidden_size, self.rank, dtype=torch.float32))
+        self.register_buffer("proj_b_t", torch.zeros(self.rank, self.hidden_size, dtype=torch.float32))
+        self.register_buffer("proj_a_t_low", torch.zeros(self.hidden_size, self.rank, dtype=torch.float16), persistent=False)
+        self.register_buffer("proj_b_t_low", torch.zeros(self.rank, self.hidden_size, dtype=torch.float16), persistent=False)
+        self._fp16_mixer = _use_fp16_mixer()
+
+    @torch.no_grad()
+    def load_from_ckpt(
+        self,
+        tensors: dict[str, torch.Tensor],
+        layer_id: int,
+        *,
+        dev: torch.device,
+        low_dtype: torch.dtype = torch.float16,
+    ) -> bool:
+        pfx = f"dflash_bridges.layer_{layer_id}."
+        if f"{pfx}proj_a" not in tensors or f"{pfx}proj_b" not in tensors:
+            return False
+        staged = {
+            "norm.weight": tensors[f"{pfx}norm.weight"].float(),
+            "proj_a_t": tensors[f"{pfx}proj_a"].float().t().contiguous(),
+            "proj_b_t": tensors[f"{pfx}proj_b"].float().t().contiguous(),
+        }
+        _validate_staged_shapes(self, staged)
+        _commit_staged_buffers(self, staged, dev=dev)
+        self.proj_a_t_low = self.proj_a_t.to(device=dev, dtype=low_dtype).contiguous()
+        self.proj_b_t_low = self.proj_b_t.to(device=dev, dtype=low_dtype).contiguous()
+        return True
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        orig_dtype = x.dtype
+        u = self.norm(x.float())
+        if self._fp16_mixer and orig_dtype in (torch.float16, torch.bfloat16) and self.proj_a_t_low.dtype == orig_dtype:
+            delta = (u.to(orig_dtype) @ self.proj_a_t_low) @ self.proj_b_t_low
+            return x + delta
+        delta = (u @ self.proj_a_t) @ self.proj_b_t
+        return (x.float() + delta).to(orig_dtype)
 
 
 class StandardRMSNorm(nn.Module):
@@ -333,8 +401,11 @@ class PreFoldedCrossPassMixer(nn.Module):
         self.norm = StandardRMSNorm(hidden, eps=1e-5)
         self.register_buffer("mix_a_t", torch.zeros(hidden, rank, dtype=torch.float32))
         self.register_buffer("mix_b_t", torch.zeros(rank, hidden, dtype=torch.float32))
+        self.register_buffer("mix_a_t_low", torch.zeros(hidden, rank, dtype=torch.float16), persistent=False)
+        self.register_buffer("mix_b_t_low", torch.zeros(rank, hidden, dtype=torch.float16), persistent=False)
         self.register_buffer("g_eff", torch.zeros(hidden, dtype=torch.float32))
         self.register_buffer("dk_eff", torch.zeros(hidden, dtype=torch.float32))
+        self._fp16_mixer = _use_fp16_mixer()
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -365,8 +436,10 @@ class PreFoldedCrossPassMixer(nn.Module):
         return _validate_staged_shapes(self, staged)
 
     @torch.no_grad()
-    def commit_staged(self, staged: Dict[str, torch.Tensor], *, dev: torch.device) -> None:
+    def commit_staged(self, staged: Dict[str, torch.Tensor], *, dev: torch.device, low_dtype: torch.dtype = torch.float16) -> None:
         _commit_staged_buffers(self, staged, dev=dev)
+        self.mix_a_t_low = self.mix_a_t.to(device=dev, dtype=low_dtype).contiguous()
+        self.mix_b_t_low = self.mix_b_t.to(device=dev, dtype=low_dtype).contiguous()
 
     @torch.no_grad()
     def load_from_ckpt(
@@ -387,7 +460,10 @@ class PreFoldedCrossPassMixer(nn.Module):
     def forward(self, x: torch.Tensor, m_prev: torch.Tensor) -> torch.Tensor:
         orig_dtype = x.dtype
         u = self.norm(m_prev.float())
-        delta = (u @ self.mix_a_t) @ self.mix_b_t
+        if self._fp16_mixer and orig_dtype in (torch.float16, torch.bfloat16) and self.mix_a_t_low.dtype == orig_dtype:
+            delta = ((u.to(orig_dtype) @ self.mix_a_t_low) @ self.mix_b_t_low).float()
+        else:
+            delta = (u @ self.mix_a_t) @ self.mix_b_t
         xf = x.float()
         out = xf + self.dk_eff * xf + self.g_eff * delta
         return out.to(orig_dtype)
@@ -511,6 +587,28 @@ class SlicedLoRALinear(nn.Module):
             self.register_buffer(f"b_t_{idx}", b_eff_t.contiguous())
 
         self._n_slices = len(self._ranges)
+        self._ranks: List[int] = [int(a_t.shape[1]) for _, _, a_t, _ in slices]
+        # Pre-fuse A matrices across all multi-slice targets into 1 GEMM (x @ a_t_fused)
+        # and detect contiguous full-width coverage so forward avoids `out.clone()`.
+        _, base_out_dim = _infer_linear_dims(base)
+        self._full_contiguous = False
+        if self._n_slices > 1:
+            fused_a = torch.cat([getattr(self, f"a_t_{i}") for i in range(self._n_slices)], dim=1).contiguous()
+            self.register_buffer("a_t_fused", fused_a, persistent=False)
+            cur = 0
+            ok = True
+            for s_i, e_i in self._ranges:
+                if s_i != cur:
+                    ok = False
+                    break
+                cur = e_i
+            if ok and base_out_dim is not None and cur == base_out_dim:
+                self._full_contiguous = True
+
+    def _refresh_fused_a_(self) -> None:
+        if self._n_slices > 1 and hasattr(self, "a_t_fused"):
+            fused_a = torch.cat([getattr(self, f"a_t_{i}") for i in range(self._n_slices)], dim=1)
+            self.a_t_fused.copy_(fused_a)
 
     def __getattr__(self, name: str):
         try:
@@ -529,6 +627,8 @@ class SlicedLoRALinear(nn.Module):
         for idx in range(self._n_slices):
             getattr(self, f"a_t_{idx}").zero_()
             getattr(self, f"b_t_{idx}").zero_()
+        if hasattr(self, "a_t_fused"):
+            self.a_t_fused.zero_()
 
     def validate_slices(
         self,
@@ -603,6 +703,7 @@ class SlicedLoRALinear(nn.Module):
             buf_b = getattr(self, f"b_t_{idx}")
             buf_a.copy_(a_t.to(device=buf_a.device, dtype=buf_a.dtype))
             buf_b.copy_(b_eff_t.to(device=buf_b.device, dtype=buf_b.dtype))
+        self._refresh_fused_a_()
 
     def forward(self, x: torch.Tensor):
         res = self.base(x)
@@ -616,7 +717,7 @@ class SlicedLoRALinear(nn.Module):
         if self._n_slices == 0:
             return (out, bias) if is_tuple else out
 
-        # Single full-width target (e.g. o_proj, out_proj, down_proj)
+        # Single full-width target (e.g. o_proj, out_proj, down_proj, mlp.gate)
         if self._n_slices == 1 and self._ranges[0][0] == 0 and self._ranges[0][1] == out.shape[-1]:
             a_t = getattr(self, "a_t_0")
             b_t = getattr(self, "b_t_0")
@@ -633,17 +734,45 @@ class SlicedLoRALinear(nn.Module):
                     mid = tensor_model_parallel_all_reduce(mid)
                 delta = (mid @ b_t.float()).to(out.dtype)
             else:
-                mid = x @ a_t.to(x.dtype)
+                a_use = a_t if a_t.dtype == x.dtype else a_t.to(x.dtype)
+                b_use = b_t if b_t.dtype == x.dtype else b_t.to(x.dtype)
+                mid = x @ a_use
                 if need_row_reduce:
                     from vllm.distributed import tensor_model_parallel_all_reduce
 
                     mid = tensor_model_parallel_all_reduce(mid)
-                delta = mid @ b_t.to(x.dtype)
+                delta = mid @ b_use
             out = out + delta
             return (out, bias) if is_tuple else out
 
-        # Fused column-parallel target (qkv_proj, in_proj_qkvz, in_proj_ba, gate_up_proj)
-        # Clone once so slice updates remain out-of-place & torch.compile / CUDA-Graph safe
+        # Fused column-parallel target (qkv_proj, in_proj_qkvz, in_proj_ba, gate_up_proj):
+        # 1 fused input GEMM (x @ a_t_fused) + zero-clone full-width add when contiguous.
+        if self._n_slices > 1 and hasattr(self, "a_t_fused"):
+            if self.fp32_eval:
+                mid_all = x.float() @ self.a_t_fused.float()
+            else:
+                af_use = self.a_t_fused if self.a_t_fused.dtype == x.dtype else self.a_t_fused.to(x.dtype)
+                mid_all = x @ af_use
+            mids = torch.split(mid_all, self._ranks, dim=-1)
+            deltas = []
+            for idx in range(self._n_slices):
+                b_t = getattr(self, f"b_t_{idx}")
+                if self.fp32_eval:
+                    d = (mids[idx] @ b_t.float()).to(out.dtype)
+                else:
+                    b_use = b_t if b_t.dtype == x.dtype else b_t.to(x.dtype)
+                    d = mids[idx] @ b_use
+                deltas.append(d)
+            if self._full_contiguous:
+                out = out + torch.cat(deltas, dim=-1)
+                return (out, bias) if is_tuple else out
+            out = out.clone()
+            for idx, d in enumerate(deltas):
+                start, end = self._ranges[idx]
+                out[..., start:end] = out[..., start:end] + d
+            return (out, bias) if is_tuple else out
+
+        # Fallback for partial single-slice targets
         out = out.clone()
         for idx in range(self._n_slices):
             start, end = self._ranges[idx]
@@ -652,7 +781,9 @@ class SlicedLoRALinear(nn.Module):
             if self.fp32_eval:
                 delta = ((x.float() @ a_t.float()) @ b_t.float()).to(out.dtype)
             else:
-                delta = (x @ a_t.to(x.dtype)) @ b_t.to(x.dtype)
+                a_use = a_t if a_t.dtype == x.dtype else a_t.to(x.dtype)
+                b_use = b_t if b_t.dtype == x.dtype else b_t.to(x.dtype)
+                delta = (x @ a_use) @ b_use
             out[..., start:end] = out[..., start:end] + delta
         return (out, bias) if is_tuple else out
 

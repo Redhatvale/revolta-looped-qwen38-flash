@@ -42,6 +42,7 @@ from vllm.model_executor.models.utils import AutoWeightsLoader, WeightsMapper, m
 from vllm.sequence import IntermediateTensors
 
 from .layers import (
+    DFlashBridge,
     HCPreFoldedCrossPassMixer,
     HCPreFoldedWorkspaceEntry,
     SlicedLoRALinear,
@@ -592,6 +593,9 @@ def build_qwen4_exp_classes():
     enable_low_latency_gemm = getattr(vq4, "enable_qwen4_exp_low_latency_gemm", None)
     enable_sm70_fp16_gemv = getattr(vq4, "enable_qwen38_sm70_fp16_gemv", None)
     enable_sm70_fp16_fused_hc = getattr(vq4, "enable_qwen38_sm70_fp16_fused_hc", None)
+    use_sm70_decode_graph = getattr(vq4, "use_sm70_decode_graph_semantics", None)
+    compact_aux_fn = getattr(vq4, "compact_aux_hidden_state", None)
+    hc_stream_mean_fn = getattr(vq4, "hc_stream_mean", None)
     request_hc_warmup = getattr(vq4, "request_hc_down_silu_warmup", None)
 
     class LoopedQwen4ExpModel(Qwen4ExpModel):
@@ -620,6 +624,7 @@ def build_qwen4_exp_classes():
             self.workspace_entries = nn.ModuleList()
             self.cross_pass_mixers = nn.ModuleList()
             self.residual_gates = nn.ModuleList()
+            self.dflash_bridges = nn.ModuleDict()
             self.register_buffer("cd_omega_buf", torch.zeros(1, dtype=torch.float32), persistent=False)
             self.register_buffer(
                 "cd_thinking_buf",
@@ -742,8 +747,15 @@ def build_qwen4_exp_classes():
             ple_toks: Optional[torch.Tensor] = None,
             query_start_loc: Optional[torch.Tensor] = None,
             ngram_context: Optional[torch.Tensor] = None,
+            aux_hidden_states: Optional[list[torch.Tensor]] = None,
+            dual_moe_partials: bool = False,
         ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
             if self._uses_deferred_hc:
+                extra_kw: dict[str, Any] = {}
+                if aux_hidden_states is not None and "aux_hidden_states" in self._layer_fwd_params:
+                    extra_kw["aux_hidden_states"] = aux_hidden_states
+                if dual_moe_partials and "dual_moe_partials" in self._layer_fwd_params:
+                    extra_kw["dual_moe_partials"] = True
                 h, bo, inj = layer(
                     hidden_states=hidden_states,
                     prev_block_output=block_output,
@@ -752,6 +764,7 @@ def build_qwen4_exp_classes():
                     input_ids=ple_toks,
                     query_start_loc=query_start_loc,
                     ngram_context=ngram_context,
+                    **extra_kw,
                 )
                 return h, bo, inj
             kw: dict[str, Any] = {
@@ -943,7 +956,7 @@ def build_qwen4_exp_classes():
             # Phase 2: Atomic commit (cannot fail on missing keys, topology, or shape mismatch)
             self._zero_all_adapters()
             for we, st_bufs in staged_we:
-                we.commit_staged(st_bufs, dev=dev)
+                we.commit_staged(st_bufs, dev=dev, low_dtype=dtype)
             for gm, g_val in staged_rg:
                 first_buf = next(gm.buffers(), None)
                 if first_buf is not None:
@@ -953,9 +966,24 @@ def build_qwen4_exp_classes():
                         gm.to(dev)
                 gm.gate.copy_(g_val.to(device=gm.gate.device, dtype=gm.gate.dtype))
             for mx_mod, st_bufs in staged_mx:
-                mx_mod.commit_staged(st_bufs, dev=dev)
+                mx_mod.commit_staged(st_bufs, dev=dev, low_dtype=dtype)
             for commit_fn in lora_commits:
                 commit_fn()
+
+            # Load optional DFlash2 hidden-state bridges (e.g. layer_25, layer_35, layer_45)
+            hidden = int(self.config.hidden_size)
+            eps = float(getattr(self.config, "rms_norm_eps", 1e-6))
+            bridge_ids = sorted({
+                int(k.split(".")[1].split("_", 1)[1])
+                for k in tensors
+                if k.startswith("dflash_bridges.layer_") and k.endswith(".proj_a")
+            })
+            for bid in bridge_ids:
+                rank = int(tensors[f"dflash_bridges.layer_{bid}.proj_a"].shape[0])
+                bkey = str(bid)
+                if bkey not in self.dflash_bridges:
+                    self.dflash_bridges[bkey] = DFlashBridge(hidden, rank, eps=eps)
+                self.dflash_bridges[bkey].load_from_ckpt(tensors, bid, dev=dev, low_dtype=dtype)
 
             sync_loop_cd_buffers(
                 self, staged_cfg, dev, topology_frozen=self._loras_topology_frozen
@@ -1032,6 +1060,29 @@ def build_qwen4_exp_classes():
 
             cs, ce = self.loop_cfg.core_start, self.loop_cfg.core_end
             has_prefetch = hasattr(self, "_start_layer_ple_prefetch")
+            dual_moe = bool(
+                getattr(self, "_sm70_hc_moe_dual_partial", False)
+                and callable(use_sm70_decode_graph)
+                and use_sm70_decode_graph()
+            )
+            aux_boundaries: tuple[int, ...] = tuple(getattr(self, "aux_hidden_state_layers", ()) or ())
+            aux_map: dict[int, torch.Tensor] | None = {} if aux_boundaries else None
+
+            def _record_aux(boundary: int, multi_h: torch.Tensor) -> None:
+                if aux_map is None or boundary not in aux_boundaries:
+                    return
+                if hc_stream_mean_fn is not None:
+                    h_mean = hc_stream_mean_fn(multi_h, hc_count)
+                else:
+                    h_mean = (
+                        multi_h.unflatten(-1, (hc_count, -1))
+                        .mean(dim=-2, dtype=torch.float32)
+                        .to(multi_h.dtype)
+                    )
+                bkey = str(boundary)
+                if bkey in self.dflash_bridges:
+                    h_mean = self.dflash_bridges[bkey](h_mean)
+                aux_map[boundary] = h_mean
 
             # 1. Prelude (0 .. core_start - 1), preserving PLE prefetch & deferred HC
             block_output = None
@@ -1052,9 +1103,16 @@ def build_qwen4_exp_classes():
                     ple_toks,
                     query_start_loc,
                     ngram_context,
+                    dual_moe_partials=dual_moe,
                 )
+                if aux_map is not None and (lid + 1) in aux_boundaries and (lid + 1) < cs:
+                    hidden_states = self._materialize_hc(self.layers[lid], hidden_states, block_output, injection)
+                    block_output = None
+                    injection = None
+                    _record_aux(lid + 1, hidden_states)
             if cs > 0:
                 hidden_states = self._materialize_hc(self.layers[cs - 1], hidden_states, block_output, injection)
+                _record_aux(cs, hidden_states)
             anchor = hidden_states
 
             # 2. Core Pass 0 (core_start .. core_end - 1)
@@ -1063,7 +1121,13 @@ def build_qwen4_exp_classes():
             injection = None
             for lid in range(cs, ce):
                 hidden_states, block_output, injection = self._call_layer_deferred(
-                    self.layers[lid], hidden_states, block_output, injection, positions, None
+                    self.layers[lid],
+                    hidden_states,
+                    block_output,
+                    injection,
+                    positions,
+                    None,
+                    dual_moe_partials=dual_moe,
                 )
             if ce > cs:
                 hidden_states = self._materialize_hc(self.layers[ce - 1], hidden_states, block_output, injection)
@@ -1086,12 +1150,21 @@ def build_qwen4_exp_classes():
                     x = m_prev
                 pass_layers = self.loop_pass_layers[p - 1]
                 pass_mixers = self.cross_pass_mixers[p - 1]
+                is_final_pass = p == (T - 1)
                 for i in range(ce - cs):
                     x = pass_mixers[i](x, m_prev)
                     x, bo_p, inj_p = self._call_layer_deferred(
-                        pass_layers[i], x, None, None, positions, None
+                        pass_layers[i],
+                        x,
+                        None,
+                        None,
+                        positions,
+                        None,
+                        dual_moe_partials=dual_moe,
                     )
                     x = self._materialize_hc(pass_layers[i], x, bo_p, inj_p)
+                    if is_final_pass:
+                        _record_aux(cs + i + 1, x)
                 if mode == "residual_refine":
                     rg_idx = _clamp_slot(p - 1, len(self.residual_gates), max_slot)
                     g = self.residual_gates[rg_idx].gate
@@ -1156,8 +1229,19 @@ def build_qwen4_exp_classes():
             injection = None
             for lid in range(ce, len(self.layers)):
                 hidden_states, block_output, injection = self._call_layer_deferred(
-                    self.layers[lid], hidden_states, block_output, injection, positions, None
+                    self.layers[lid],
+                    hidden_states,
+                    block_output,
+                    injection,
+                    positions,
+                    None,
+                    dual_moe_partials=dual_moe,
                 )
+                if aux_map is not None and (lid + 1) in aux_boundaries and (lid + 1) < len(self.layers):
+                    hidden_states = self._materialize_hc(self.layers[lid], hidden_states, block_output, injection)
+                    block_output = None
+                    injection = None
+                    _record_aux(lid + 1, hidden_states)
 
             if self._uses_deferred_hc and hasattr(self.hyper_connection_mixer, "combine_and_mix"):
                 if block_output is not None:
@@ -1166,9 +1250,16 @@ def build_qwen4_exp_classes():
                     )
                 else:
                     multi_hidden, sample_hidden_states, _ = self.hyper_connection_mixer.mix(hidden_states)
+                _record_aux(len(self.layers), multi_hidden)
                 if getattr(self, "_mtp_hidden_buffer", None) is not None:
                     num_tokens = positions.shape[-1]
                     self._mtp_hidden_buffer[:num_tokens].copy_(multi_hidden)
+                if aux_map is not None:
+                    aux_list = [aux_map[b] for b in aux_boundaries]
+                    aux_dtype = getattr(self, "aux_hidden_state_dtype", None)
+                    if aux_dtype is not None and compact_aux_fn is not None:
+                        aux_list = [compact_aux_fn(s, aux_dtype) for s in aux_list]
+                    return sample_hidden_states, aux_list
                 return sample_hidden_states
             return self.hyper_connection_mixer(hidden_states)
 

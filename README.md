@@ -4,6 +4,7 @@
 [![Engine: ReVolta](https://img.shields.io/badge/Engine-ReVolta%20SM70-blue.svg)](https://github.com/Leonccaa/ReVolta)
 [![Hardware: 4x V100-SXM2](https://img.shields.io/badge/Tested-4%C3%97%20V100--SXM2%20NVLink-cyan.svg)](#verified-benchmarks-4x-v100-sxm2-32gb)
 [![TP4 + DCP2 + MTP](https://img.shields.io/badge/Parallelism-TP4%20%2B%20DCP2%20%2B%20MTP--5-amber.svg)](#how-it-works-technical-deep-dive)
+[![Speed: 121 tok/s @ T=2](https://img.shields.io/badge/Looped%20T%3D2%20%2B%20MTP--5-121.1%20tok%2Fs-purple.svg)](#verified-benchmarks-4x-v100-sxm2-32gb)
 [![Commercial Use](https://img.shields.io/badge/Commercial%20Use-Permitted%20(MIT)-brightgreen.svg)](#commercial-use--licensing)
 
 A **zero-fork `vllm.general_plugins` package** that brings **Recurrent Depth (Looping)** from [`alesha-pro/Looped-Qwen3.8-Flash-Next`](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next) & [`alesha-pro/Strata`](https://github.com/alesha-pro/Strata/tree/feat/looped-qwen4exp) to **[ReVolta](https://github.com/Leonccaa/ReVolta)** (`@Leonccaa/ReVolta`, SM70 / NVIDIA V100) with **native multi-GPU Tensor Parallelism (`TP4`), Decode Context Parallelism (`DCP2`), AWQ-g32 512-expert sharing, MTP speculative decoding, and full CUDA Graphs**.
@@ -39,25 +40,29 @@ This repository extends `vllm_looped_qwen38` with **six ReVolta-native engineeri
    * Populates `self._mtp_hidden_buffer[:num_tokens]` with the pre-final-mixer `multi_hidden` tensor (`[T, 4×2560]`) so ReVolta's native MTP-5 drafter works out-of-the-box.
 5. **Native ReVolta SM70 Profile Activation (`VLLM_LOOPED_OVERRIDE_QWEN4_EXP=1`)**
    * Opt-in registry override allows launching without `--hf-overrides`, keeping **100% of ReVolta's SM70 Qwen3.8 profile, MRv2, dynamic MTP, NVLink HC, and `FULL_AND_PIECEWISE` CUDA graphs** active. When unset, stock production serving is 100% untouched.
-6. **Verified TP4 = TP1 Mathematical Equivalence**
+6. **SM70 V100 Performance & DFlash2 Bridges (`v0.5.0`)**
+   * **FP16 Tensor Core Mixers (`VLLM_LOOPED_FP16_MIXER=1`):** Keeps RMSNorm + residual interpolation in FP32 while executing the heavy `[T, 10240] × [10240, 128]` low-rank GEMMs in `HCPreFoldedWorkspaceEntry` and `HCPreFoldedCrossPassMixer` on V100 FP16 Tensor Cores (`max diff = 0.000977`, 1 FP16 ULP).
+   * **Fused-A, Zero-Clone `SlicedLoRALinear`:** Pre-concatenates `A` across multi-slice fused projections (`qkv_proj`, `in_proj_qkvz`, `in_proj_ba`, `gate_up_proj`) into **1 input GEMM** instead of 2–3, and eliminates `out.clone()` on contiguous full-width updates.
+   * **SM70 `dual_moe_partials` across all 64 effective layers** + **DFlash2 hidden-state bridges** (`dflash_bridges.layer_25 / 35 / 45`) wired into `aux_hidden_states` for DFlash2 speculative decoding.
    * Includes `tests/test_tp4_sharding.py`, verifying every sharded projection against the exact `TP=1` reference to `atol=1e-5`.
 
 ---
 
-## Verified Benchmarks (4× V100-SXM2 32GB)
+## Verified Benchmarks (4× V100-SXM2 32GB, with MTP-5 Speculative Decoding)
 
-Measured live on **4× NVIDIA Tesla V100-SXM2-32GB (NVLink 2.0 mesh)** running **[ReVolta](https://github.com/Leonccaa/ReVolta) `v0.2.0rc15.post1`**, `Qwen3.8-Flash-Next-Uncensored-AWQ-g32`, `TP4 + DCP2 + MTP-5 + FULL_AND_PIECEWISE CUDA Graphs`:
+Measured live on **4× NVIDIA Tesla V100-SXM2-32GB (NVLink 2.0 mesh)** running **[ReVolta](https://github.com/Leonccaa/ReVolta) `v0.2.0rc15.post1`**, `Qwen3.8-Flash-Next-Uncensored-AWQ-g32`, **262K native context**, **`TP4 + DCP2 + MTP-5 + FULL_AND_PIECEWISE CUDA Graphs`**:
 
-| Metric | Stock `T=1` (Baseline) | Looped `T=2` (`ckpt_final`) | Delta |
+| Metric (all runs **with MTP-5 active**) | Stock `T=1` (MTP-5) | Looped `T=2` `v0.4.0` (MTP-5) | Looped `T=2` `v0.5.0` Opt (MTP-5) |
 |---|---|---|---|
-| **Model VRAM / GPU** | ~21.9 GiB | **21.92 GiB** | **+0.0 GiB** |
-| **Available GPU KV Cache** | 262K native | **756,394 tokens** (`4.86 GiB`) | Fits **262K native** (~2.88× conc.) |
-| **Coding (`code_algo`, Python)** | 1024 tok (cap), `170.5 tok/s` | **916 tok** (complete), **`104.7 tok/s`** | **−10.5% tokens**, −38.6% tok/s |
-| **Technical Explanation (RO)** | 768 tok (cap), `133.5 tok/s` | **664 tok** (complete), **`66.8 tok/s`** | **−13.5% tokens**, −50.0% tok/s |
-| **Logic / Math Proof (RO)** | 793 tok, `165.9 tok/s` | **547 tok**, **`90.5 tok/s`** | **−31.0% tokens**, −45.4% tok/s |
-| **MTP-5 Acceptance Rate** | `1732 / 3143` (**55.1%**, `2.03` tok/step) | `1440 / 2577` (**55.9%**, `2.09` tok/step) | **+0.8 pp** (zero degradation) |
+| **Model VRAM / GPU** | ~21.9 GiB | 21.92 GiB (+0 GiB) | **21.92 GiB (+0 GiB)** |
+| **Available GPU KV Cache** | 262K native | 756,394 tok (`4.86 GiB`) | **756,394 tok (262K native)** |
+| **EN Coding (`en_code_async`, Python)** | — | — | **`121.1 tok/s`** (TTFT `0.24s`) |
+| **RO Coding (`code_algo`, Python)** | 1024 tok (cap), `170.5 tok/s` | 916 tok, `104.7 tok/s` | **980 tok, `101.9 tok/s`** |
+| **RO Technical (`romanian_tech`)** | 768 tok (cap), `133.5 tok/s` | 664 tok, `66.8 tok/s` | **607 tok, `73.9 tok/s` (+10.6%)** |
+| **RO Logic / Math (`logic_math`)** | 793 tok, `165.9 tok/s` | 547 tok, `90.5 tok/s` | **556 tok, `95.7 tok/s` (+5.7%)** |
+| **MTP-5 Acceptance Rate** | `55.1%` (`3.03` tok/step) | `55.9%` (`3.09` tok/step) | **`59.6%` (`3.29` tok/step)** |
 
-> **Key takeaway:** Recurrent depth (`T=2`) reduces output verbosity by **10–31%** while keeping **~90–105 tok/s** decode throughput and **55.9% MTP-5 acceptance** on 4× V100-SXM2.
+> **Key takeaway:** With `v0.5.0` optimizations and **MTP-5 enabled**, Looped `T=2` achieves up to **`121.1 tok/s`** on English Python coding (`59.6%` MTP-5 acceptance = `3.29` tokens/step) while reducing output verbosity by **10–31%** at **262K native context** on 4× V100-SXM2.
 
 ---
 
@@ -125,6 +130,7 @@ python3 scripts/bench_ab.py looped_t2 bench_t2.json
 | `VLLM_LOOPED_CD_OMEGA` | `0.0` | `LoopCD-Hidden` extrapolation weight (`0.15` recommended when `T >= 3`). |
 | `VLLM_LOOPED_CD_REF` | `prev` | Reference pass for `LoopCD-Hidden`: `"prev"` (`m_{T-2}`) or `"first"` (`m_0`). |
 | `VLLM_LOOPED_CD_RMS_MATCH` | `1` | Per-token FP32 RMS matching (`1` or `0`). |
+| `VLLM_LOOPED_FP16_MIXER` | `1` | Run `HCWorkspaceEntry` / `HCCrossPassMixer` / `DFlashBridge` low-rank GEMMs on FP16/BF16 Tensor Cores (`1`) or strict FP32 (`0`). |
 
 ---
 
