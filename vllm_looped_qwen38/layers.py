@@ -166,11 +166,17 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         ns = self.norm_s(sf)
         na = self.norm_a(af)
         s_hat = ns * rms_per_stream(af, self.hc_count, eps=1e-6)
-        cat = torch.cat([ns, na], dim=-1)
+        hc_hidden = self.hc_count * self.hidden_size
         if self._fp16_mixer and orig_dtype in (torch.float16, torch.bfloat16) and self.entry_a_t_low.dtype == orig_dtype:
-            delta = ((cat.to(orig_dtype) @ self.entry_a_t_low) @ self.entry_b_t_low).float()
+            a_s = self.entry_a_t_low[:hc_hidden]
+            a_a = self.entry_a_t_low[hc_hidden:]
+            mid = (ns.to(orig_dtype) @ a_s) + (na.to(orig_dtype) @ a_a)
+            delta = (mid @ self.entry_b_t_low).float()
         else:
-            delta = (cat @ self.entry_a_t) @ self.entry_b_t
+            a_s = self.entry_a_t[:hc_hidden]
+            a_a = self.entry_a_t[hc_hidden:]
+            mid = (ns @ a_s) + (na @ a_a)
+            delta = mid @ self.entry_b_t
         out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta
         return out.to(orig_dtype)
 

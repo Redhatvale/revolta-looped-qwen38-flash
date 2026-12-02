@@ -46,7 +46,7 @@ exec "$REVOLTA_VENV/bin/vllm" serve "$MODEL_PATH" \
   --dtype half \
   --tensor-parallel-size 4 \
   --decode-context-parallel-size 2 \
-  --gpu-memory-utilization 0.95 \
+  --gpu-memory-utilization 0.90 \
   --max-model-len "$MAX_MODEL_LEN" \
   --max-num-seqs 8 \
   --max-num-batched-tokens 8192 \
