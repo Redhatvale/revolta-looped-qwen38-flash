@@ -1,4 +1,4 @@
-# `revolta-looped-qwen38` — Native TP4 Recurrent-Depth Plugin for ReVolta
+# `revolta-looped-qwen38` — Native TP4 Recurrent-Depth Plugin for Qwen3.8-Flash on ReVolta
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 [![Engine: ReVolta](https://img.shields.io/badge/Engine-ReVolta%20SM70-blue.svg)](https://github.com/Leonccaa/ReVolta)
